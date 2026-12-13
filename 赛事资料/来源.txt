@@ -1,0 +1,9 @@
+模拟器仅使用下列表盘图和缩小的地面图。原始材料归相应权利人所有。
+
+2025 四足大型组规则第 5 页图 5-1，按上排、下排分别从左到右拆为六张 PNG。
+https://www.robotcontest.cn/home/newsDetails?newsId=102873
+https://oss.moocollege.com/competition-platform/news/file/0/HpcNzAXq_1742891476265.pdf
+
+2026 表盘来自《2026仪表盘识别素材.pdf》各页内嵌 JPEG。整张贴图按横向 A4 建模，外圈直径约 152 mm。
+2026 大型组地面图是赛项地图「大型四足.tif」的等比缩小版。可比赛区域为 5 × 6 m。
+木地板纹理由实验室地面局部制作。赛场光照、障碍物摆放和外围环境为模拟设置。
