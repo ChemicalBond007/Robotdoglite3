@@ -19,6 +19,7 @@ from scene_objects import (from_layout,STOOLS,DIALS,CABINETS,CONES,TABLE,BARS,BI
                            X,Y,Z,WIDTH,HEIGHT,LIGHTS,POWER,KELVIN,default_lights,visible_in)
 from corridor_geometry import Calibration, Intrinsics, camera_rotation
 from depth_filter_5m import DepthFilter, pack_image
+from depth_evidence import LOW_EDGE, TILT
 from horizon_distance import inspect_pair
 from lite3_ros import FORWARD_MPS
 from walk_until_1m import WalkGuard, DetourGuard
@@ -194,6 +195,7 @@ class Experiment:
 
     def reset_control(self):
         self.guard = (DetourGuard if self.avoid else WalkGuard)(self.frame*DT)
+        self._path_stop = False
         if self.task:
             self.navigator = LabMission(CAL, .45, TURN_TO_FRONT, self.task)
         else:
@@ -311,10 +313,26 @@ class Experiment:
             self.travelled += distance
         self.next_exposure()
 
+    @property
+    def geometry_only(self):
+        # A near wall can alternately obscure the ground, enter the 1 m gate
+        # and sit on its boundary. A missing-depth or IMU fault is different.
+        return (not self.imu_missing and not self.scene.dropout
+                and self.result.coverage_problem in (None,TILT,LOW_EDGE))
+
+    @property
+    def can_retreat(self):
+        """Only a front-view stop can be cleared by repositioning the virtual dog."""
+        return self._path_stop and self.guard.state=="STOPPED" and self.geometry_only
+
     def drive(self,side,forward,turn_deg):
         """One simulated tick in body coordinates. Turning and reversing allow inspection."""
-        if forward>0 and (self.result.state!="CLEAR" or self.imu_missing):
+        if self.guard.state=="STOPPED" and not self.can_retreat:
+            return
+        if forward>0 and (self.result.state!="CLEAR" or self.imu_missing or self.can_retreat):
             forward=0.
+        if self.can_retreat and not (side or forward or turn_deg):
+            return
         turned=self.turned_pose(turn_deg)
         x,y,_=turned.to_world((side,forward,0))
         bounds=((-4.15,4.15),(-4.55,4.55)) if self.scene.contest else ((-1.22,1.22),(-2.65,4.02))
@@ -332,11 +350,20 @@ class Experiment:
         now = self.frame * DT
         stamp = (1 + self.frame) * 100_000_000
         self.observe()
+        # Re-observe after an explicit manual manoeuvre. Discard the old route,
+        # but keep the pose, mileage, inspection results and previous frames.
+        if self.can_retreat and self.manual_command is not None and self.result.state=="CLEAR":
+            self.reset_control()
         if not self.imu_missing:
             self.guard.fresh("imu", stamp, stamp, now)
         if self.avoid:
             self.guard.fresh("odom", stamp, stamp, now)
+        stopped=self.guard.state=="STOPPED"
         self.guard.depth(self.result, stamp, stamp, now)
+        if not stopped and self.guard.state=="STOPPED":
+            # Only a fresh depth observation can cause a recoverable stop.
+            # Keep sensor outages, invalid samples and planner stops latched.
+            self._path_stop=self.guard.stamps.get("depth")==stamp and self.geometry_only
         # On the ROS host the planner starts on the first exposure after arming.
         already_armed=self.guard.state=="FORWARD"
         self.guard.tick(now)

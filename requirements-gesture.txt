@@ -1,0 +1,4 @@
+# Optional local webcam support, tested with Win x64 and Python 3.12
+-r requirements.txt
+mediapipe==1.4.0
+opencv-contrib-python==5.1.0.95

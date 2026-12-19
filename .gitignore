@@ -23,6 +23,18 @@ lab_calibration.json
 lab_body.json
 Lite3_离线模拟器/实验结果/
 Lite3_离线模拟器/runtime/
+Lite3_离线模拟器/gesture_lib/
+Lite3_离线模拟器/.gesture-tests/
 Lite3_离线模拟器/*.csv
 Thumbs.db
 .DS_Store
+
+Lite3_离线模拟器/模拟采集/
+
+# 本地模型、生成包与现场记录
+*.onnx
+*.task
+*.pyz
+归档/
+深度验收视频/
+纯彩色手势_窗口3粘贴.txt

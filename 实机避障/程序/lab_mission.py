@@ -1,4 +1,5 @@
-"""Finite, forward-referenced lab tasks shared verbatim by ROS and the simulator."""
+"""Forward-referenced lab tasks shared by ROS and the simulator."""
+from collections import deque
 import math
 import numpy as np
 
@@ -22,6 +23,7 @@ class MappedDetour(LocalDetour):
         self.last_integration = -math.inf
         # 2.5 cm cells. Map is displayed and logged, never used as ground truth.
         self.observed = np.zeros((201, 241), np.uint8)
+        self.map_offset = 0.
 
     def relative(self, pose):
         x,y = self.coordinates(pose)
@@ -33,6 +35,12 @@ class MappedDetour(LocalDetour):
             return
         self.x,self.y,self.heading=self.relative(pose)
         self.trail.append((now,self.x,self.y))
+        if getattr(self,"task",None)=="cruise" and self.y-self.map_offset>=2.:
+            # Display only. Slide the map in 1 m increments with the robot.
+            rows = min(len(self.observed), 40*int(self.y-self.map_offset-1.))
+            self.observed[rows:] = self.observed[:-rows].copy()
+            self.observed[:rows] = 0
+            self.map_offset += rows/40.
         if result.ground_plane is not None and now-self.last_integration>=.19:
             self.integrate(depth,k,result)
             self.last_integration=now
@@ -54,7 +62,7 @@ class MappedDetour(LocalDetour):
         x = self.x + c*r + s*(f+self.front_offset)
         y = self.y - s*r + c*(f+self.front_offset)
         col = np.rint(120 + 40*x).astype(np.intp)
-        row = np.rint(176 - 40*y).astype(np.intp)
+        row = np.rint(176 - 40*(y-self.map_offset)).astype(np.intp)
         seen = (d>0)&(d<=5.)&(f>0)&(col>=0)&(col<241)&(row>=0)&(row<201)
         floor = seen & result.ground_mask[sub]
         high = seen & (h >= MIN_HEIGHT_MM*.001-1e-7)
@@ -84,17 +92,18 @@ class MappedDetour(LocalDetour):
                     if i%6>=4:
                         continue
                     u=120+round((x0+(x1-x0)*i/n)*40)
-                    v=176-round((y0+(y1-y0)*i/n+self.front_offset)*40)
+                    v=176-round((y0+(y1-y0)*i/n+self.front_offset-self.map_offset)*40)
                     if 1<=u<rgb.shape[1]-1 and 1<=v<rgb.shape[0]-1:
                         rgb[v-1:v+1,u-1:u+1]=[100,183,255]
         for _,x,y in self.trail:
+            y -= self.map_offset
             if not (-2.9<x<2.9 and -.5<y<4.3):
                 continue
             u,v=round(120+40*x),round(176-40*y)
             rgb[v-1:v+2,u-1:u+2]=[64,232,194]
-        if not (-2.7<self.x<2.7 and -.3<self.y<4.1):
+        if not (-2.7<self.x<2.7 and -.3<self.y-self.map_offset<4.1):
             return rgb
-        u,v=round(120+40*self.x),round(176-40*self.y)
+        u,v=round(120+40*self.x),round(176-40*(self.y-self.map_offset))
         rgb[v-2:v+3,u-2:u+3]=[250,255,255]
         theta=math.radians(self.heading)
         for i in range(10):
@@ -106,15 +115,20 @@ class LabMission(MappedDetour):
     """The origin is the initial rotation centre. Never integrate requested velocities."""
 
     def __init__(self, cal, turn_radius, front_offset, task):
-        if task not in TASKS:
+        if task not in TASKS and task!="cruise":
             raise ValueError("未知实验任务")
         if not (math.isfinite(turn_radius) and 0 <= front_offset <= turn_radius and
                 turn_radius >= cal.half_width_m):
             raise ValueError("转心或转身半径不正确")
         super().__init__(cal, turn_radius, front_offset)
         self.task = task
-        self.title, self.goal, self.timeout = TASKS[task]
-        self.limit = self.goal
+        if task=="cruise":
+            self.title = "连续巡航绕障，直至人工停止或保护停车"
+            self.timeout = math.inf
+            self.trail = deque(maxlen=2400)
+        else:
+            self.title, self.goal, self.timeout = TASKS[task]
+            self.limit = self.goal
         self.start_hit = None
         self.hit_frames = 0
         self.t0 = None
@@ -135,7 +149,7 @@ class LabMission(MappedDetour):
             dx,dy,da = self.relative(pose)
             if math.hypot(dx,dy)>.04 or abs(da)>3:
                 return self.stop("起步时里程计位姿变化")
-            if result.state == "DANGER" and self.task=="go":
+            if result.state == "DANGER" and self.task in ("go","cruise"):
                 self.start_hit = result.forward_m
         x,y,angle = self.relative(pose)
         if self.trail:
@@ -157,9 +171,9 @@ class LabMission(MappedDetour):
                 self.path += chord
                 self.path_anchor = x,y
         self.record_view(depth,k,result,pose,now)
-        if now-self.t0 >= self.timeout or self.path > self.goal+1.8:
+        if self.goal is not None and (now-self.t0 >= self.timeout or self.path > self.goal+1.8):
             return self.stop("超过任务时长或行程限制")
-        if y < -.08 or abs(x) > (1.45 if self.task=="go" else .08) or abs(angle)>65:
+        if y < -.08 or abs(x) > (.08 if self.task=="step" else 1.45) or abs(angle)>65:
             return self.stop("超出实验边界或方向异常")
         if self.task == "step" and (abs(angle)>5 or result.state!="CLEAR"):
             return self.stop("短程直行遇障或航向偏离")
@@ -173,7 +187,7 @@ class LabMission(MappedDetour):
             if self.hit_frames<5 or now-self.t0<.35:
                 return self.command
             self.start_hit = None
-        if y >= self.goal-1e-6:
+        if self.goal is not None and y >= self.goal-1e-6:
             if self.phase!="CRUISE" or abs(x)>.08 or abs(angle)>5 or y>self.goal+.08:
                 return self.stop("到达纵向边界但未回正，停止")
             if result.state!="CLEAR":
@@ -185,7 +199,7 @@ class LabMission(MappedDetour):
                 return self.stop("直行无里程进展")
             self.command=(FORWARD_MPS,0.)
             return self.command
-        if self.phase=="CRUISE" and result.state=="DANGER" and (self.completed or self.goal-y<1.):
+        if self.task=="go" and self.phase=="CRUISE" and result.state=="DANGER" and (self.completed or self.goal-y<1.):
             return self.stop("再次受阻或终点前绕行空间不足")
         super().update(depth,k,result,pose,now)
         if self.command[0]>0 and result.state!="CLEAR":

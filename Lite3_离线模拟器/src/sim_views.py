@@ -139,6 +139,14 @@ REASONS = {"ground plane unconfirmed":"未确认地面",
 
 
 def stop_text(sim):
+    if sim.can_retreat:
+        if sim.result.coverage_problem:
+            return REASONS.get(sim.result.coverage_problem,"前方需复核")
+        if sim.result.state=="DANGER":
+            return "前方有障碍"
+        if sim.result.state=="CLEAR":
+            return "等待手动调整"
+        return "未确认地面"
     reason=sim.guard.reason
     if reason.startswith("三维通道"):
         # Keep the original reason even after the operator clears a fault.
@@ -155,6 +163,8 @@ def stop_text(sim):
 
 def route_text(sim):
     nav=sim.navigator
+    if sim.can_retreat:
+        return "前进受限"
     if sim.guard.state=="STOPPED":
         return "到点停车" if nav and nav.arrived else "已锁停"
     if sim.guard.state=="WAITING":
@@ -307,36 +317,39 @@ def view_caption(sim,mode,selected):
 
 def dashboard_image(sim,mode,selected=None,yaw=.62,cloud_yaw=.62,orbit=None,focus_id=0,pick_frame=None,
                     interactive=False,presentation=None,camera_cache=None):
-    out = Image.new("RGB",(W,H),"#102027")
+    out = Image.new("RGB",(W,H),"#0d1925")
     draw = ImageDraw.Draw(out)
-    muted = "#a4bbbe"
+    muted = "#adc4d4"
     def text(x,y,value,size=16,ink="#e7f1ed",bold=False):
         draw.text((x,y),value,font=font(size,bold),fill=ink,anchor="lt")
     l,t,r,b = WORLD_RECT
-    draw.rectangle((0,0,r+8,H),fill="#192d34")
-    text(l,12,"大型组赛场" if sim.scene.contest else "实验室视角",20,bold=True)
+    draw.rectangle((r+8,0,r+16,H),fill="#09111b")
+    text(l,12,"01  /  WORLD",15,"#5de5b2",True)
+    text(l+116,10,"大型组赛场" if sim.scene.contest else "实验室视角",18,bold=True)
     if orbit is not None and orbit.lighting:
         text(r-191,16,"左键拖灯 · 再点「布光」返回",14,muted)
-    else:
-        text(r-142,16,"左键选择 · 中键环绕",14,muted)
     out.paste(world_view(sim,yaw=yaw,orbit=orbit,focus_id=focus_id,pick_frame=pick_frame,
                          interactive=interactive,presentation=presentation,size=(r-l,b-t)),(l,t))
     robot = presentation[0] if presentation else sim.robot_pose
     text(l,472,f"机器狗   X {robot.right:+.2f} m    Y {robot.forward:+.2f} m    朝向 {robot.heading_deg:+.0f}°",15,muted)
     l,t,r,b = CAM_RECT
-    text(l,12,mode,20,bold=True)
+    text(l,12,"02  /  VIEW",15,"#74cfff",True)
+    text(l+99,10,mode,18,bold=True)
     if mode=="任务地图" and sim.navigator:
         status=route_text(sim)
-        draw.text((r,15),status,font=font(16,True),fill="#73dfb1" if status!="已锁停" else "#ff7983",anchor="rt")
+        ink="#ffd280" if sim.can_retreat else "#ff7983" if status=="已锁停" else "#73dfb1"
+        draw.text((r,15),status,font=font(16,True),fill=ink,anchor="rt")
     if mode=="三维通道避障":
         state,color = STATE[sim.result.state]
         if sim.result.coverage_problem:
             state,color="需复核","#ffd280"
-        if sim.guard.state=="STOPPED" and not (sim.navigator and sim.navigator.arrived):
+        if sim.can_retreat:
+            state,color="前进受限 · "+stop_text(sim),"#ffd280"
+        elif sim.guard.state=="STOPPED" and not (sim.navigator and sim.navigator.arrived):
             state,color="锁停 · "+stop_text(sim)[:21],"#ff7983"
         elif sim.navigator and sim.navigator.side:
             state=route_text(sim)+"  ·  "+state
-        draw.text((r,15),state,font=font(15,True),fill=color,anchor="rt")
+        draw.text((r,15),state[:21],font=font(15,True),fill=color,anchor="rt")
     if camera_cache is None:
         camera_cache = {}
     if (camera_cache.get("rgb") is not sim.rgb or camera_cache.get("mode")!=mode or

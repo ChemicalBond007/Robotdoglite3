@@ -10,13 +10,16 @@ if [ "$#" -gt 0 ]; then shift; fi
 case "$mode" in
   setup) exec python3 -u lab_setup.py "$@" ;;
   replay) exec python3 -u lab_capture.py replay "$@" ;;
-  test) python3 -u check_corridor.py && python3 -u check_lab.py && python3 -u check_capture.py; exit $? ;;
+  test) python3 -u check_corridor.py && python3 -u check_lab.py && python3 -u check_capture.py && python3 -u check_hand.py && python3 -u check_stop20.py && python3 -u check_cruise.py; exit $? ;;
+  hand)
+    if [[ $# -eq 0 ]]; then exec python3 -u hand_motion.py; fi
+    if [[ $# -ne 1 || $1 != --walk ]]; then echo 'bash lab.sh hand [--walk]'; exit 2; fi ;;
   gauge)
     if [[ ${1:-} == --image || ${1:-} == --help ]]; then
         exec python3 -u gauge_reader.py "$@"
     fi ;;
-  camera|record|survey|check|step|go|preview) ;;
-  *) echo 'bash lab.sh camera | gauge [--once] | setup | check | survey | preview | step [--walk] | go [--walk [--start-turn]] | record [FILE.l3cap] [--seconds 12 --fps 5 --color] | replay FILE.l3cap | test'; exit 2 ;;
+  camera|record|survey|check|stop20|floor|box|step|go|preview|cruise|probe|boxes|boxprobe|triangle|triangleprobe|boxstep|cone|coneprobe) ;;
+  *) echo 'bash lab.sh camera | probe | hand [--walk] | gauge [--once] | floor | box HEIGHT_CM PITCH ROLL GAP_CM | setup | check | stop20 | survey | preview | step [--walk] | cruise [--walk] | go [--walk [--start-turn]] | record [FILE.l3cap] [--seconds 12 --fps 5 --color] | replay FILE.l3cap | test'; exit 2 ;;
 esac
 if [ "$mode" = camera ]; then
     exec bash start_lite3_depth.sh camera
@@ -58,5 +61,16 @@ case "$mode" in
     fi
     exec python3 -u lab_capture.py record "$@" ;;
   preview) exec python3 -u horizon_distance.py --config lab_calibration.json ;;
-  check|step|go) exec python3 -u lab_run.py "$mode" "$@" ;;
+  probe) exec python3 -u cruise_probe.py ;;
+  boxprobe) exec python3 -u cruise_probe.py --boxes ;;
+  triangleprobe) exec python3 -u cruise_probe.py --triangle ;;
+  triangle) exec python3 -u lab_run.py cruise --boxes --triangle "$@" ;;
+  coneprobe) exec python3 -u cruise_probe.py --cone ;;
+  cone) exec python3 -u lab_run.py cruise --boxes --triangle --cone "$@" ;;
+  boxstep) exec python3 -u lab_run.py cruise --boxes --short-test "$@" ;;
+  boxes) exec python3 -u lab_run.py cruise --boxes "$@" ;;
+  floor) exec python3 -u floor_measure.py "$@" ;;
+  box) exec python3 -u box_measure.py "$@" ;;
+  hand) exec python3 -u hand_motion.py --walk ;;
+  check|stop20|step|go|cruise) exec python3 -u lab_run.py "$mode" "$@" ;;
 esac

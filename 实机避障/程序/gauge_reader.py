@@ -86,10 +86,17 @@ def read_gauges(rgb):
         else:
             raw = np.asarray(Image.fromarray(raw).resize(
                 (max(1,round(width*scale)),max(1,round(height*scale))),getattr(Image,"Resampling",Image).BILINEAR))
+    # Compensate for a dim sheet without changing the relative RGB balance.
+    # Bound the gain so a dark room isn't amplified without limit.
+    ref = np.percentile(raw[::5,::5].mean(axis=2),90)
+    gain = min(2.3, 184/max(ref,1.))
+    if gain>1.:
+        raw = (raw.astype(np.float32)*gain).clip(0,255).astype(np.uint8)
     r,g,b = np.moveaxis(raw.astype(np.int16),-1,0)
     colours = np.zeros(r.shape,np.uint8)
     colours[(r>95)&(g>75)&(g>.54*r)&(r>.88*g)&(np.minimum(r,g)>1.45*b+4)] = 1
-    colours[(g>54)&(g>1.20*r+4)&(g>1.18*b+3)] = 2
+    # Printed green turns teal on the D435i. Still reject grey and cyan.
+    colours[(g>40)&(g-r>.14*g+6)&(g-b>.04*g+1)] = 2
     colours[(r>86)&(r>1.62*g+7)&(r>1.38*b+6)] = 3
     light = (r+g+b)/3.
     paper = (light>133)&(np.maximum(np.maximum(r,g),b)-np.minimum(np.minimum(r,g),b)<52)
@@ -101,11 +108,13 @@ def read_gauges(rgb):
             candidates.append((l,t,right,bottom))
     # At realistic print size the inner field can join the sheet through a
     # one-pixel gap. The dark circular bezel offers an independent boundary.
-    for l,t,right,bottom,area in component_boxes(light<142):
-        w,h=right-l+1,bottom-t+1
-        if min(w,h)>=22 and .65<w/h<1.5 and .055<area/(w*h)<.38:
-            ix,iy=round(.063*w),round(.063*h)
-            candidates.append((l+ix,t+iy,right-ix,bottom-iy))
+    # A single high threshold can merge the dark bezel with a shadowed dial.
+    for cut in (112,142):
+        for l,t,right,bottom,area in component_boxes(light<cut):
+            w,h=right-l+1,bottom-t+1
+            if min(w,h)>=22 and .65<w/h<1.5 and .055<area/(w*h)<.38:
+                ix,iy=round(.063*w),round(.063*h)
+                candidates.append((l+ix,t+iy,right-ix,bottom-iy))
     for l,t,right,bottom in candidates:
         w,h=right-l+1,bottom-t+1
         if min(w,h)<20 or not .55<w/h<1.8:
@@ -124,12 +133,16 @@ def read_gauges(rgb):
         counts = np.bincount(scale_colours.ravel(),minlength=4)
         if min(counts[1:]) < 45:
             continue
-        threshold = np.percentile(light[t:bottom+1,l:right+1],75)*.53
+        # Require coloured arcs on the rim, not just three isolated patches.
+        if (scale_colours!=0).any(axis=1).sum()<110:
+            continue
+        threshold = np.percentile(light[t:bottom+1,l:right+1],75)*.63
         # The rim's bounding box and projected spindle can differ by a few pixels.
         # Fit a continuous dark shaft from a small neighbourhood of the face centre.
         origin = np.array([cx,cy])
         best = -1.
-        for dx,dy in ((0,0),(0,-.04),(0,.04),(-.04,0),(.04,0)):
+        for dx,dy in ((0,0),(0,-.04),(0,.04),(-.04,0),(.04,0),
+                      (-.04,.04),(.04,.04),(-.04,-.04),(.04,-.04)):
             cx,cy = origin + radii*[dx,dy]
             inner = sample(light,np.linspace(.18,.66,25))
             support = np.mean(inner < threshold,axis=1)

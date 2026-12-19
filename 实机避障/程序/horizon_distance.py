@@ -35,14 +35,14 @@ def stamp_ns(header):
     return header.stamp.sec * 1_000_000_000 + header.stamp.nanosec
 
 
-def inspect_pair(image, info, cal):
+def inspect_pair(image, info, cal, assess=assess_3d):
     if (not image.header.frame_id or info.header.frame_id != image.header.frame_id
             or (info.width, info.height) != (image.width, image.height)
             or stamp_ns(image.header) != stamp_ns(info.header)):
         raise ValueError("depth and CameraInfo frame, size or stamp mismatch")
     depth = read_depth_mm(image)
     camera = Intrinsics.from_camera_info(info)
-    return depth, camera, assess_3d(depth, camera, cal)
+    return depth, camera, assess(depth, camera, cal)
 
 
 class CalibratedDepthStream:
@@ -52,11 +52,14 @@ class CalibratedDepthStream:
     plane fitting takes longer than one control period. Only spin/poll mutate state.
     """
 
-    def __init__(self, node, cal, on_error):
+    def __init__(self, node, cal, on_error, assess=assess_3d, diagnostic=None):
         from rclpy.qos import QoSProfile, qos_profile_sensor_data
         from sensor_msgs.msg import CameraInfo, Image
 
         self.node, self.cal, self.on_error = node, cal, on_error
+        self.assess, self.diagnostic = assess, diagnostic
+        self.received = self.matched = self.submitted = 0
+        self.dropped_before_start = 0
         self.images, self.infos = {}, {}
         self.last_depth_stamp = self.last_pair_stamp = 0
         self.pending = self.future = None
@@ -74,13 +77,15 @@ class CalibratedDepthStream:
         self.on_error(why)
 
     def receive_depth(self, image):
+        self.received += 1
         stamp = stamp_ns(image.header)
         ros_age = (self.node.get_clock().now().nanoseconds - stamp) * 1e-9
         if stamp <= self.last_depth_stamp or not -0.05 <= ros_age < MAX_DEPTH_AGE:
             self.invalidate("invalid, repeated or stale depth timestamp")
             return
         self.last_depth_stamp = stamp
-        self.images[stamp] = (image, time.monotonic() + MAX_DEPTH_AGE - max(ros_age, 0.0))
+        arrival = time.monotonic()
+        self.images[stamp] = (image, arrival + MAX_DEPTH_AGE - max(ros_age, 0.0), arrival, ros_age)
         self.match(stamp)
 
     def receive_info(self, info):
@@ -90,21 +95,30 @@ class CalibratedDepthStream:
 
     def match(self, stamp):
         if stamp in self.infos and stamp in self.images:
-            image, expiry = self.images.pop(stamp)
+            image, expiry, arrival, age = self.images.pop(stamp)
             info = self.infos.pop(stamp)
             if stamp > self.last_pair_stamp:
                 self.last_pair_stamp = stamp
-                self.pending = (image, info, expiry)
+                self.matched += 1
+                self.pending = (image, info, expiry, arrival, age)
         for cache in (self.images, self.infos):
             if len(cache) > 8:
                 del cache[min(cache)]
+
+    def process(self, image, info, arrival, age):
+        start = time.monotonic()
+        result = inspect_pair(image, info, self.cal, self.assess)
+        finish = time.monotonic()
+        return result, (age, start-arrival, finish-start, finish)
 
     def poll(self):
         result = None
         if self.future is not None and self.future.done():
             try:
-                depth, camera, assessed = self.future.result()
+                (depth, camera, assessed), timing = self.future.result()
                 if self.job_revision == self.revision:
+                    if self.diagnostic is not None:
+                        self.diagnostic(depth, camera, assessed, timing)
                     if time.monotonic() >= self.job_expiry:
                         self.on_error("3D result expired")
                     else:
@@ -114,11 +128,14 @@ class CalibratedDepthStream:
             finally:
                 self.future = None
         if self.future is None and self.pending is not None:
-            image, info, expiry = self.pending
+            image, info, expiry, arrival, age = self.pending
             self.pending = None
             if time.monotonic() < expiry:
                 self.job_revision, self.job_header, self.job_expiry = self.revision, image.header, expiry
-                self.future = self.worker.submit(inspect_pair, image, info, self.cal)
+                self.submitted += 1
+                self.future = self.worker.submit(self.process, image, info, arrival, age)
+            else:
+                self.dropped_before_start += 1
         return result
 
     def close(self):

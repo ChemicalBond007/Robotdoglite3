@@ -138,7 +138,7 @@ class ObjectPanel:
             self.number(index,title,*limits,.05,value)
         if key==DOG:
             self.number("heading","朝向 / °",-180,180,5,pose.heading_deg)
-            self.hint.configure(text="坐标输入用于摆位。点击画面后可用 WASD 驾驶。")
+            self.hint.configure(text="仅用于布置起点。返回终端后输入指令运行。")
         elif key in LIGHTS:
             self.number(Z,"高度 / m",*bz,.05,props[Z])
             self.number(POWER,"亮度 / 倍",0,2.5,.05,props[POWER])

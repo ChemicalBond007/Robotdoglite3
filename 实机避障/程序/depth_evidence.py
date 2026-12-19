@@ -93,6 +93,10 @@ def _boundary(valid, k, cal, plane, height, right, forward, up):
         ((level_f > 0) & (level_f <= 1.0010001) & (np.abs(level_r) <= cal.half_width_m))
         | ((f > 0) & (f <= 1.0010001) & (np.abs(r) <= cal.half_width_m)))
     mask[v[near_edge], u[near_edge]] = True
+    return _edge_review(mask, k)
+
+
+def _edge_review(mask, k):
     # Include single-row horizontal contours. A sparse sub-threshold point
     # by itself does not establish an object. Never suppress >=10 cm hits.
     width = max(4, math.ceil(.018*k.fx))

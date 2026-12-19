@@ -8,3 +8,4 @@
 *.dll binary
 *.png binary
 *.jpg binary
+*.LICENSE -text

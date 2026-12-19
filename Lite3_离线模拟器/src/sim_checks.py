@@ -127,6 +127,7 @@ def run():
     check_dials()
     check_field()
     check_editor()
+    check_retreat()
     check_lighting()
     check_playback()
     check_detours()
@@ -134,6 +135,50 @@ def run():
     check_near_starts()
     check_lab_missions()
     print("PASS: layouts, lighting, gait and playback, camera views, stop and drive, left/right detours, near starts, finite lab missions, blocked paths, sensor faults, editor, dials, field vision and CSV")
+
+
+def check_retreat():
+    from scene_objects import from_layout
+    from sim_views import stop_text
+    sc=replace(PRESETS["单障绕行"])
+    sc.objects=from_layout(sc)
+    sim=Experiment(sc,RobotPose(.494,.35,98.),avoid=True)
+    sim.travelled=7.27
+    sim.inspections["A"]="正常"
+    sim.step(advance=False)
+    assert sim.can_retreat and stop_text(sim)=="未确认地面"
+    assert sim.guard.state=="STOPPED" and sim.auto_command==(0.,0.)
+    blocked=sim.robot_pose
+    previous=sim.records[-1].copy()
+    sim.step()
+    sim.drive(0,.04,0)
+    assert sim.robot_pose==blocked and sim.records[-1]==previous
+    sim.drive(0,-.045,0)
+    assert sim.guard.state=="WAITING" and sim.result.state=="CLEAR"
+    assert sim.inspections["A"]=="正常" and sim.records[-2]==previous
+    assert abs(sim.travelled-7.315)<1e-6 and sim.auto_command==(0.,0.)
+    sim.reset()
+    sim.drive(0,0,0)
+    sim.drive(.045,0,0)
+    assert sim.robot_pose!=blocked and sim.can_retreat and sim.result.state=="DANGER"
+    assert sim.auto_command==(0.,0.)
+    # Do not reinterpret camera/IMU failures or a completed task as a front stop.
+    for fault in ("深度窄缺口","孤立近点","地面无回波","地面异常低","深度饱和"):
+        test=Experiment(Scene(height=0.,fault=fault),avoid=True)
+        test.step(advance=False)
+        assert test.guard.state=="STOPPED" and not test.can_retreat, fault
+        test.drive(0,-.045,10)
+        assert test.robot_pose==test.start_pose
+    for fault in ("imu_missing","dropout","done"):
+        sim.reset()
+        if fault=="imu_missing": sim.imu_missing=True
+        if fault=="dropout": sim.scene.dropout=True
+        if fault=="done": sim.guard.stop("已到达")
+        sim.step(advance=False)
+        assert sim.guard.state=="STOPPED" and not sim.can_retreat
+        sim.drive(0,-.045,10)
+        assert sim.robot_pose==blocked and sim.travelled==0
+        sim.scene.dropout=False
 
 
 def check_lighting():

@@ -302,6 +302,20 @@ class LocalDetour:
             self.progress_pose,self.progress_time=pose,now
         return now-self.progress_time<=2.5
 
+    def finish_out(self,px,py):
+        return self.transition("FACE_ROUTE" if self.bend==self.lane else "BEND")
+
+    def blocked_return(self,py):
+        self.pass_to=py+self.front_offset+.42
+        self.plan=[]
+        return self.transition("FACE_ROUTE")
+
+    def confirm_brake(self,result,now):
+        if result.state=="CLEAR":
+            self.stop("停车时障碍状态改变，需复核")
+            return False
+        return True
+
     def update(self,depth,k,result,pose,now):
         if self.phase=="STOP": return self.command
         if result.state not in ("CLEAR","DANGER") or result.coverage_problem or result.ground_plane is None:
@@ -321,8 +335,8 @@ class LocalDetour:
         x,y=self.coordinates(pose)
         clear=result.state=="CLEAR"
         if self.phase=="BRAKE":
-            if clear:
-                return self.stop("停车时障碍状态改变，需复核")
+            if not self.confirm_brake(result,now):
+                return self.command
             self.phase="CRUISE"
         if self.phase=="CRUISE":
             if clear:
@@ -369,9 +383,7 @@ class LocalDetour:
             if not clear:
                 if self.phase=="LOOK_OUT": return self.choose(x,y)
                 if self.phase=="LOOK_IN":
-                    self.pass_to=pivot_y+self.front_offset+.42
-                    self.plan=[]
-                    return self.transition("FACE_ROUTE")
+                    return self.blocked_return(pivot_y)
                 return self.stop("绕行出口受阻")
             self.aligned+=1
             if self.aligned<3:
@@ -385,7 +397,7 @@ class LocalDetour:
                                     "REFACE":"FINISH_IN","RESTORE":"CRUISE"}[self.phase])
 
         if self.phase=="OUT" and self.side*(self.bend-pivot_x)<=self.ENTRY_TOL:
-            return self.transition("FACE_ROUTE" if self.bend==self.lane else "BEND")
+            return self.finish_out(pivot_x,pivot_y)
         if self.phase=="OUTER" and self.side*(self.lane-pivot_x)<=self.ENTRY_TOL:
             return self.transition("FACE_ROUTE")
         if self.phase=="PASS" and pivot_y+self.front_offset>=self.pass_to:

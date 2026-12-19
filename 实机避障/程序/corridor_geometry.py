@@ -108,6 +108,8 @@ class Assessment:
     ground_plane: Optional[GroundPlane]
     coverage_problem: Optional[str] = None
     review_mask: Optional[np.ndarray] = None
+    # Diagnostic only. None if the ground or the field of view was not verified.
+    layer_check: Optional[tuple] = None
 
 
 def camera_rotation(cal):
@@ -128,7 +130,33 @@ def _rays(k, cal):
                  for a, b, c in camera_rotation(cal))
 
 
-def _coverage(valid, corridor, forward, k, cal, plane, rays):
+def _gate_quality(total, seen, gate, layers=None):
+    """Equal physical heights, not pixel counts, for supported floor obstacles.
+
+    In the opt-in course every obstacle extends down to the level floor. Check
+    every stack starting at the bottom: low, low+middle and all three layers.
+    Never borrow evidence from a neighbour, a different distance or a different
+    exposure. A clipped column cannot compensate for missing data.
+    """
+    full = bool((gate != 1. or np.all(total >= 1)) and np.all(seen >= .80*total))
+    if layers is None:
+        return full
+    t = total.reshape(3,8)
+    s = seen.reshape(3,8)
+    rate = np.divide(s,t,out=np.zeros((3,8),dtype=float),where=t>0)
+    complete = np.all(t>0,axis=0)
+    low_ok = 5*s[0] >= 4*t[0]
+    lower_ok = rate[0]+rate[1] >= 1.6-1.e-12
+    column_ok = np.sum(rate,axis=0) >= 2.4-1.e-12
+    # Only a complete vertical section can use the column test.
+    clipped = np.all(5*s>=4*t,axis=0) & (gate!=1.)
+    prior = np.where(complete,low_ok & (5*s[1]>=4*t[1]) & column_ok,clipped)
+    ok = np.where(complete,low_ok & lower_ok & column_ok,clipped)
+    layers.append((int(gate*100),bool(prior.all()),bool(ok.all()),tuple(np.flatnonzero(~ok)+1)))
+    return bool(ok.all())
+
+
+def _coverage(valid, corridor, forward, k, cal, plane, rays, count_gate=None, layers=None):
     """Check visible rays across three gates, using 8 by 3 metric tiles per gate.
 
     The 1 m gate must be fully visible. Include visible portions of the 0.5 and
@@ -158,31 +186,32 @@ def _coverage(valid, corridor, forward, k, cal, plane, rays):
         y1 = min(k.height, math.ceil(v.max())+1)
         if x1 <= x0 or y1 <= y0:
             return tested, "near path gate outside depth field of view"
-        crop = np.s_[y0:y1, x0:x1]
-        rr, rf, ru = (ray[crop] for ray in rays)
-        d = np.divide(gate - cal.camera_forward_m, rf, out=np.zeros_like(rf), where=rf > 1e-6)
-        r = cal.camera_right_m + d*rr
-        h = plane.height_above(r, gate, cal.camera_height_m + d*ru)
-        inside = (d > 0) & (np.abs(r) <= half) & (h >= hmin) & (h <= hmax)
-        tested[crop] |= inside
-        ix = np.clip(((r[inside]/half+1)*4).astype(np.intp), 0, 7)
-        iy = np.clip(((h[inside]-hmin)/(hmax-hmin)*3).astype(np.intp), 0, 2)
-        tile = iy*8 + ix
-        total = np.bincount(tile, minlength=24)
-        # An off-path return that occludes the gate (for example the robot's
-        # own chassis ahead of the imager) doesn't establish free space there.
-        visible = valid[crop] & (corridor[crop] | (forward[crop] >= gate))
-        seen = np.bincount(tile[visible[inside]], minlength=24)
+        if count_gate is not None:
+            total,seen = count_gate(gate, x0, x1, y0, y1, tested, hmin, hmax, norm)
+        else:
+            crop = np.s_[y0:y1, x0:x1]
+            rr, rf, ru = (ray[crop] for ray in rays)
+            d = np.divide(gate - cal.camera_forward_m, rf, out=np.zeros_like(rf), where=rf > 1e-6)
+            r = cal.camera_right_m + d*rr
+            h = plane.height_above(r, gate, cal.camera_height_m + d*ru)
+            inside = (d > 0) & (np.abs(r) <= half) & (h >= hmin) & (h <= hmax)
+            tested[crop] |= inside
+            ix = np.clip(((r[inside]/half+1)*4).astype(np.intp), 0, 7)
+            iy = np.clip(((h[inside]-hmin)/(hmax-hmin)*3).astype(np.intp), 0, 2)
+            tile = iy*8 + ix
+            total = np.bincount(tile, minlength=24)
+            # An off-path return that occludes the gate (for example the robot's
+            # own chassis ahead of the imager) doesn't establish free space there.
+            visible = valid[crop] & (corridor[crop] | (forward[crop] >= gate))
+            seen = np.bincount(tile[visible[inside]], minlength=24)
         if not total.any():
             return tested, "no visible samples on path gate"
-        if gate == 1.0 and np.any(total < 1):
-            quality = False
-        if np.any(seen < 0.80*total):
+        if not _gate_quality(total,seen,gate,layers):
             quality = False
     return tested, None if quality else "insufficient depth coverage of path"
 
 
-def assess_3d(depth_mm, intrinsics, cal):
+def assess_3d(depth_mm, intrinsics, cal, *, boxes=False):
     if not isinstance(depth_mm, np.ndarray) or depth_mm.shape != (intrinsics.height, intrinsics.width):
         raise ValueError("Depth frame and CameraInfo dimensions differ")
     if depth_mm.dtype.kind != "u" or depth_mm.dtype.itemsize != 2:
@@ -204,7 +233,9 @@ def assess_3d(depth_mm, intrinsics, cal):
     height = plane.height_above(right, forward, up)
     ground = valid & (np.abs(height) <= INLIER_M)
     obstacles = corridor & (height >= MIN_HEIGHT_MM/1000 - EPS_M)
-    tested, problem = _coverage(valid, corridor, forward, intrinsics, cal, plane, rays)
+    layers=[] if boxes else None
+    tested, problem = _coverage(valid, corridor, forward, intrinsics, cal, plane, rays,layers=layers)
+    details=tuple(layers) if layers is not None and len(layers)==3 else None
     nearest = (np.unravel_index(np.where(obstacles, forward, np.inf).argmin(), forward.shape)
                if obstacles.any() else None)
     mask = tested & ~valid if problem else None
@@ -216,6 +247,6 @@ def assess_3d(depth_mm, intrinsics, cal):
         f = float(forward[row, col])
         return Assessment("DANGER", "obstacle in straight path", int(round(1000*f)),
                           (int(col), int(row)), float(height[row, col]), float(right[row, col]), f,
-                          corridor, obstacles, tested, ground, plane, problem, mask)
+                          corridor, obstacles, tested, ground, plane, problem, mask, details)
     return Assessment("UNKNOWN" if problem else "CLEAR", problem or "observed path clear",
-                      None, None, None, None, None, corridor, obstacles, tested, ground, plane, problem, mask)
+                      None, None, None, None, None, corridor, obstacles, tested, ground, plane, problem, mask, details)

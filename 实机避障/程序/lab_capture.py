@@ -134,8 +134,9 @@ def encode(image, info):
 
 class Recorder:
     """Each JSON frame header precedes one independent zlib payload, no trailing index."""
-    def __init__(self, file, cal, fps, max_mib, odom_topic, bench_cmd=False):
+    def __init__(self, file, cal, fps, max_mib, odom_topic, bench_cmd=False, motion_time=None):
         self.file, self.limit = file, max_mib * MIB
+        self.motion_time = motion_time
         self.interval_ns = int(1e9 / fps)
         self.last = 0
         self.stop = ""
@@ -152,6 +153,16 @@ class Recorder:
         self.count[topic] += 1
         if topic in self.samples:
             row = sensor_row(topic, msg, now_ns)
+            if self.motion_time is not None and topic in ("imu","odom"):
+                row["source_stamp_ns"] = row["stamp_ns"]
+                try:
+                    row["stamp_ns"] = self.motion_time.convert(topic, row["source_stamp_ns"])
+                except ValueError as exc:
+                    self.samples[topic].clear()
+                    if not self.count["bad_stamp_"+topic]:
+                        print("跳过运动数据", exc, flush=True)
+                    self.count["bad_stamp_"+topic] += 1
+                    return
             try:
                 line(row)  # Reject NaNs without throwing away the corresponding depth frame.
             except ValueError:
@@ -220,6 +231,7 @@ def record(args):
     if not cal:
         print("仅录原始数据，回放时请用 --config 指定现场实测标定。")
     import rclpy
+    from motion_time import MotionTime
     from geometry_msgs.msg import Twist
     from nav_msgs.msg import Odometry
     from rclpy.qos import qos_profile_sensor_data
@@ -231,7 +243,8 @@ def record(args):
     node = rclpy.create_node("lite3_lab_capture")
     try:
         with args.file.open("xb") as out:
-            rec = Recorder(out, cal, args.fps, args.max_mib, args.odom_topic, args.bench_cmd)
+            rec = Recorder(out, cal, args.fps, args.max_mib, args.odom_topic, args.bench_cmd,
+                           MotionTime(node.get_clock()))
 
             def listen(cls, name, topic):
                 def callback(msg):
@@ -263,6 +276,8 @@ def record(args):
             except KeyboardInterrupt:
                 pass
             print(rec.stop or "结束", status())
+            print("运动时钟",rec.motion_time.domain,"拒绝时间戳 IMU",rec.count["bad_stamp_imu"],
+                  "里程计",rec.count["bad_stamp_odom"])
             if not rec.count["saved"]:
                 raise ValueError("未录到有效深度帧，请检查深度和 CameraInfo 是否发布且时间戳相同。")
             if color and not color.saved:
